@@ -337,7 +337,15 @@ final class TouchDriver: @unchecked Sendable {
 
     private func returnPointer() {
         guard let home = cursorReturn.destination() else { return }
-        postMouse(.mouseMoved, home)   // tagged, so the arrow stays hidden until a real device moves it
+        restorePointer(to: home)
+    }
+
+    private func restorePointer(to home: ScreenPoint) {
+        // Session events reach apps but can leave the hardware pointer at the
+        // touch location. Move it explicitly before posting the tagged event.
+        let result = CGWarpMouseCursorPosition(CGPoint(x: home.x, y: home.y))
+        if result != .success { touchDiag("cursor return failed: \(result.rawValue)") }
+        postMouse(.mouseMoved, home)
     }
 
     // MARK: - Digitizer (multi-touch) path
@@ -574,7 +582,7 @@ final class TouchDriver: @unchecked Sendable {
             // unknown. Parking only via the async CursorController leaves the arrow
             // blinking at the tap point for a frame; doing it here means
             // WindowServer composites just once, with the cursor already away.
-            if let home = cursorReturn.destination() { postMouse(.mouseMoved, home) }
+            if let home = cursorReturn.destination() { restorePointer(to: home) }
             else if let c = parkCorner { postMouse(.mouseMoved, c) }
         case .scroll(let dx, let dy, let phase):
             if phase == .began, let sync = pendingCursorSync {
