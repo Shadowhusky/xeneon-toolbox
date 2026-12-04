@@ -3,15 +3,27 @@ import CoreGraphics
 import XeneonTouchCore
 
 /// The connected Xeneon Edge as macOS currently drives it — whatever mode it is in.
+///
+/// The Edge can also mirror a HiDPI virtual screen (e.g. BetterDisplay's 2560×720
+/// @2× screen, for sharper text). Then the window server draws on the virtual
+/// screen and the panel only shows its picture: `id` is the display to draw on
+/// (the virtual screen), `panelID` is the physical panel (for its timing).
 public struct EdgeDisplay: Equatable, Sendable {
     public let id: CGDirectDisplayID
+    public let panelID: CGDirectDisplayID
     public let bounds: CGRect            // CGDisplayBounds: top-left global coordinates
     public let pointSize: CGSize
     public let pixelSize: CGSize
     public let refreshHz: Double
+    /// Mirroring only: the panel itself runs its 2560×720 timing. macOS tends to
+    /// drive it at 1920×1080 behind the mirror, which letterboxes the strip.
+    public let panelTimingNative: Bool
+
+    public var isMirroring: Bool { panelID != id }
 
     public var isNativeMode: Bool {
-        EdgeModeChooser.isNative(width: Int(pointSize.width), height: Int(pointSize.height), pixelWidth: Int(pixelSize.width))
+        if isMirroring { return panelTimingNative }
+        return EdgeModeChooser.isNative(width: Int(pointSize.width), height: Int(pointSize.height), pixelWidth: Int(pixelSize.width))
     }
     public var modeLabel: String { "\(Int(pointSize.width)) × \(Int(pointSize.height))" }
     public var rect: DisplayRect {
@@ -26,26 +38,62 @@ public struct EdgeDisplay: Equatable, Sendable {
 public enum EdgeDisplayLocator {
     public static let vendorNumber: UInt32 = 3672
     public static let modelNumber: UInt32 = 60672
+    /// EDID ids of the Toolbox's own HiDPI virtual screen ("XT" / "HD").
+    public static let virtualVendorNumber: UInt32 = 0x5854
+    public static let virtualModelNumber: UInt32 = 0x4844
 
     public static func current(nameHint: (CGDirectDisplayID) -> String? = { _ in nil }) -> EdgeDisplay? {
+        if let panel = mirroringPanel() { return describe(panel) }
         for id in activeDisplays() where isEdge(id, nameHint: nameHint) { return describe(id) }
         return nil
     }
 
     public static func isEdge(_ id: CGDirectDisplayID, nameHint: (CGDirectDisplayID) -> String? = { _ in nil }) -> Bool {
         if CGDisplayVendorNumber(id) == vendorNumber && CGDisplayModelNumber(id) == modelNumber { return true }
+        if let panel = mirroringPanel(), CGDisplayMirrorsDisplay(panel) == id { return true }
+        // Our virtual screen is the Edge only while the panel mirrors it (above);
+        // left alone (panel unplugged) it must not pass for the panel.
+        if CGDisplayVendorNumber(id) == virtualVendorNumber && CGDisplayModelNumber(id) == virtualModelNumber { return false }
         if let name = nameHint(id), name.uppercased().contains("XENEON") { return true }
         return probeCache.hasNativeMode(id)
     }
 
-    public static func describe(_ id: CGDirectDisplayID) -> EdgeDisplay {
+    /// The physical panel by EDID, mirroring or not.
+    public static func onlinePanel() -> CGDirectDisplayID? {
+        onlineDisplays().first { CGDisplayVendorNumber($0) == vendorNumber && CGDisplayModelNumber($0) == modelNumber }
+    }
+
+    /// The physical panel when it mirrors a 2560×720-point screen. A mirror target
+    /// is online but not active, so it never shows up in the active list. Any other
+    /// mirror (e.g. of the laptop screen) is not a strip the kiosk can live on.
+    static func mirroringPanel() -> CGDirectDisplayID? {
+        for id in onlineDisplays()
+        where CGDisplayVendorNumber(id) == vendorNumber && CGDisplayModelNumber(id) == modelNumber {
+            let source = CGDisplayMirrorsDisplay(id)
+            guard source != kCGNullDirectDisplay, let mode = CGDisplayCopyDisplayMode(source) else { continue }
+            if mode.width == EdgeModeChooser.nativeWidth && mode.height == EdgeModeChooser.nativeHeight { return id }
+        }
+        return nil
+    }
+
+    public static func describe(_ panel: CGDirectDisplayID) -> EdgeDisplay {
+        let source = CGDisplayMirrorsDisplay(panel)
+        let id = source == kCGNullDirectDisplay ? panel : source
         let b = CGDisplayBounds(id)
         let mode = CGDisplayCopyDisplayMode(id)
+        var timingNative = true
+        if id != panel, let current = CGSDisplayModes.current(for: panel) {
+            timingNative = CGSDisplayModes.all(for: panel).contains {
+                $0.number == current && $0.width == EdgeModeChooser.nativeWidth
+                    && $0.height == EdgeModeChooser.nativeHeight && abs($0.density - 1) < 0.01
+            }
+        }
         return EdgeDisplay(
-            id: id, bounds: b,
+            id: id, panelID: panel, bounds: b,
             pointSize: CGSize(width: CGFloat(mode?.width ?? Int(b.width)), height: CGFloat(mode?.height ?? Int(b.height))),
             pixelSize: CGSize(width: CGFloat(mode?.pixelWidth ?? Int(b.width)), height: CGFloat(mode?.pixelHeight ?? Int(b.height))),
-            refreshHz: mode?.refreshRate ?? 0)
+            refreshHz: mode?.refreshRate ?? 0,
+            panelTimingNative: timingNative)
     }
 
     /// The mode-list probe walks every mode of a display through the window
@@ -121,9 +169,10 @@ public enum CGSDisplayModes {
     }
 
     /// Switch `id` to mode `number` and persist the choice, exactly like the
-    /// Displays settings pane would.
+    /// Displays settings pane would (`.forSession` keeps it until the next replug).
     @discardableResult
-    public static func apply(_ number: Int32, to id: CGDirectDisplayID) -> Bool {
+    public static func apply(_ number: Int32, to id: CGDirectDisplayID,
+                             option: CGConfigureOption = .permanently) -> Bool {
         guard let s = symbols else { return false }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
@@ -131,6 +180,6 @@ public enum CGSDisplayModes {
             CGCancelDisplayConfiguration(config)
             return false
         }
-        return CGCompleteDisplayConfiguration(config, .permanently) == .success
+        return CGCompleteDisplayConfiguration(config, option) == .success
     }
 }

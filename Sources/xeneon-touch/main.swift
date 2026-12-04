@@ -85,15 +85,15 @@ case .diagnose:
 case .displayModes:
     guard let edge = EdgeDisplayLocator.current() else { print("No Xeneon Edge display found."); exit(1) }
     print("Edge display \(edge.id): \(edge.modeLabel) points, \(Int(edge.pixelSize.width))x\(Int(edge.pixelSize.height)) px, \(edge.refreshHz) Hz, native=\(edge.isNativeMode), bounds=\(Int(edge.bounds.origin.x)),\(Int(edge.bounds.origin.y))")
-    let cur = CGSDisplayModes.current(for: edge.id)
-    for m in CGSDisplayModes.all(for: edge.id).sorted(by: { $0.number < $1.number }) {
+    let cur = CGSDisplayModes.current(for: edge.panelID)
+    for m in CGSDisplayModes.all(for: edge.panelID).sorted(by: { $0.number < $1.number }) {
         print(String(format: "  mode %3d  %5dx%-5d density=%.0f flags=0x%08X%@", m.number, m.width, m.height, m.density, m.flags, m.number == cur ? "  <== current" : ""))
     }
-    if let best = EdgeModeChooser.best(from: CGSDisplayModes.all(for: edge.id)) { print("recommended native mode: \(best.number)") }
+    if let best = EdgeModeChooser.best(from: CGSDisplayModes.all(for: edge.panelID)) { print("recommended native mode: \(best.number)") }
 case .setMode:
     guard let n = opts.modeNumber else { print("usage: xeneon-touch set-mode <n>"); exit(2) }
     guard let edge = EdgeDisplayLocator.current() else { print("No Xeneon Edge display found."); exit(1) }
-    let ok = CGSDisplayModes.apply(n, to: edge.id)
+    let ok = CGSDisplayModes.apply(n, to: edge.panelID)
     print(ok ? "Switched Edge to mode \(n)." : "Mode switch failed.")
     exit(ok ? 0 : 1)
 case .run:

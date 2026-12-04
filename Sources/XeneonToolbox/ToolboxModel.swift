@@ -151,6 +151,7 @@ final class ToolboxModel: ObservableObject {
     /// an Undo window is open the issue stays visible even though the mode is now
     /// native, so the user can still back out.
     func refreshDisplayIssue() {
+        DisplayModeAdvisor.healMirroredTiming()
         if let fresh = DisplayModeAdvisor.check() {
             if displayFixAppliedAt == nil { displayFixFailed = false }
             displayIssue = fresh
@@ -192,6 +193,19 @@ final class ToolboxModel: ObservableObject {
         CrashReporter.markHandled(report)
         crashPrompt = nil
     }
+    /// Sharp text: the Edge mirrors a 2560×720 @2× virtual screen (see SharpScreen).
+    let sharpScreen = SharpScreen()
+    @Published var sharpText = AppDefaults.shared.bool(forKey: "display.sharpText") {
+        didSet {
+            AppDefaults.shared.set(sharpText, forKey: "display.sharpText")
+            reconcileSharpScreen()
+        }
+    }
+
+    func reconcileSharpScreen() {
+        sharpScreen.reconcile(enabled: sharpText && !exportMode)
+    }
+
     /// Collapsed into the floating badge: the kiosk is ordered out so other apps
     /// can use the Edge; tapping the badge restores it.
     @Published var hiddenToBadge = false

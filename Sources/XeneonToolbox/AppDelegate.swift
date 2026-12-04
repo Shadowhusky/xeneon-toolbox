@@ -110,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.contentView = host
         self.window = win
 
+        model.sharpScreen.onSettled = { [weak self] in self?.placeWindow() }
+        model.reconcileSharpScreen()
         placeWindow()
         NSApp.activate(ignoringOtherApps: true)
         fputs("WINDOW_ID=\(win.windowNumber)\n", stderr)
@@ -206,6 +208,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // The panel is entering or leaving the sharp-text mirror: macOS briefly
+        // parks its windows on the main display. Stay hidden until it settles.
+        if model.sharpScreen.isSettling {
+            win.orderOut(nil)
+            return
+        }
+
         if let edge = edgeScreen() {
             stopEdgeSearch()
             // Non-activating kiosk: a tap drives the panel without making us the
@@ -250,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func screenParametersChanged(_ note: Notification) {
+        model.reconcileSharpScreen()   // panel unplugged → drop the virtual screen; replugged → mirror again
         placeWindow()
         // The panel's global rect may have moved (arrangement, mode, another
         // display's resolution) — the driver maps touches onto it, so refresh now.
@@ -343,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // app activated on the Edge could momentarily slip above the panel.
         // Exception: hidden-to-badge — the user explicitly lent the Edge to other
         // apps; keep only the badge on top.
-        guard let win = window, !devMode, edgeScreen() != nil else { return }
+        guard let win = window, !devMode, edgeScreen() != nil, !model.sharpScreen.isSettling else { return }
         if model.hiddenToBadge {
             if win.isVisible { win.orderOut(nil) }
             badge?.assertFront()
@@ -371,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.updater.installAtQuit()   // a staged update goes in now; nothing to relaunch
         CrashReporter.markCleanExit()
         model.restoreBacklightOnQuit()   // don't leave the Edge dark if we quit while asleep
+        model.sharpScreen.tearDown()     // the panel goes back to its own mode
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

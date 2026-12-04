@@ -15,6 +15,7 @@ let package = Package(
             dependencies: ["XeneonTouchCore"]
         ),
         .target(name: "ToolboxKit"),
+        .target(name: "VirtualScreen", linkerSettings: [.linkedFramework("CoreGraphics")]),
         .executableTarget(
             name: "xeneon-touch",
             dependencies: ["XeneonTouchCore", "XeneonTouchDriver"]
@@ -22,7 +23,7 @@ let package = Package(
         .executableTarget(
             name: "XeneonToolbox",
             dependencies: [
-                "XeneonTouchCore", "XeneonTouchDriver", "ToolboxKit",
+                "XeneonTouchCore", "XeneonTouchDriver", "ToolboxKit", "VirtualScreen",
                 .product(name: "SwiftOpenAI", package: "SwiftOpenAI"),
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
             ],

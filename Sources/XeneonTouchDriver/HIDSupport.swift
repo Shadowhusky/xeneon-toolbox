@@ -70,6 +70,15 @@ public func activeDisplays() -> [CGDirectDisplayID] {
     return ids
 }
 
+/// Every connected display, including mirror targets (which are not active).
+public func onlineDisplays() -> [CGDirectDisplayID] {
+    var count: UInt32 = 0
+    CGGetOnlineDisplayList(0, nil, &count)
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    CGGetOnlineDisplayList(count, &ids, &count)
+    return ids
+}
+
 /// Resolves the Edge's display rect: a preferred id if given, else the panel
 /// found by identity — in whatever mode macOS currently has it.
 public func findEdgeDisplay(preferred: CGDirectDisplayID?) -> DisplayRect? {
