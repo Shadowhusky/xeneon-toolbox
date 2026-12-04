@@ -36,17 +36,28 @@ enum DisplayModeAdvisor {
     }
 
     private static var lastHealAt: Date?
+    private static var pendingHeal: DispatchWorkItem?
+    private static let healCooldown: TimeInterval = 10
 
-    /// The Edge mirrors a HiDPI virtual screen (BetterDisplay) for sharper text,
-    /// but macOS drives the panel at 1920×1080 behind the mirror — the strip shows
-    /// letterboxed. Put the panel back on its 2560×720 timing, silently, each time
-    /// it drifts (reboot, replug, mirror re-created). The mirror stays untouched.
-    static func healMirroredTiming() {
+    /// The Edge mirrors a 2560×720 HiDPI screen (the Toolbox's sharp-text screen,
+    /// or one from a tool like BetterDisplay), but macOS drives the panel at
+    /// 1920×1080 behind the mirror — the strip shows letterboxed. Put the panel
+    /// back on its 2560×720 timing each time it drifts (reboot, replug, mirror
+    /// re-created). Only the panel's timing changes; the mirror stays untouched.
+    static func healMirroredTiming(force: Bool = false) {
         guard let edge = EdgeScreen.current(), edge.isMirroring, !edge.panelTimingNative,
               let native = EdgeModeChooser.best(from: CGSDisplayModes.all(for: edge.panelID)) else { return }
         // Each switch fires a screen-parameters change that calls back here; if
-        // macOS keeps undoing it, don't fight it in a tight loop.
-        if let last = lastHealAt, Date().timeIntervalSince(last) < 10 { return }
+        // macOS keeps undoing it, don't fight it in a tight loop — try again once
+        // the cooldown is over (a quick replug must still end up healed).
+        if !force, let last = lastHealAt, Date().timeIntervalSince(last) < healCooldown {
+            guard pendingHeal == nil else { return }
+            let work = DispatchWorkItem { pendingHeal = nil; healMirroredTiming() }
+            pendingHeal = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + healCooldown - Date().timeIntervalSince(last), execute: work)
+            return
+        }
+        pendingHeal?.cancel(); pendingHeal = nil
         lastHealAt = Date()
         AppLog.info("display", "Edge mirrors \(edge.modeLabel) HiDPI on a scaled timing — switching panel to mode \(native.number)")
         if !CGSDisplayModes.apply(native.number, to: edge.panelID, option: .forSession) {

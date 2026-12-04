@@ -110,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.contentView = host
         self.window = win
 
-        model.sharpScreen.onSettled = { [weak self] in self?.placeWindow() }
+        model.sharpScreen.onSettlingChanged = { [weak self] in self?.placeWindow() }   // hide at the start, place at the end
         model.reconcileSharpScreen()
         placeWindow()
         NSApp.activate(ignoringOtherApps: true)
@@ -231,8 +231,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.level = Self.kioskLevel
             win.setFrame(edge.frame, display: true)
             NSApp.presentationOptions = [.autoHideDock, .autoHideMenuBar]
-            if model.hiddenToBadge { win.orderOut(nil) }   // stay collapsed across screen changes
-            else { win.orderFrontRegardless() }            // show without stealing activation
+            if model.hiddenToBadge {   // stay collapsed across screen changes
+                win.orderOut(nil)
+                badge?.show(on: edge)   // a replug or mirror switch may have parked it elsewhere
+            } else {
+                win.orderFrontRegardless()   // show without stealing activation
+            }
             startYieldWatch()
         } else {
             stopYieldWatch()
@@ -294,7 +298,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard edgeSearchTimer == nil else { return }
         let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.edgeScreen() != nil else { return }
+                guard let self else { return }
+                // The panel can come back without a screen-parameters change;
+                // set up the sharp-text mirror then too.
+                self.model.reconcileSharpScreen()
+                guard self.edgeScreen() != nil else { return }
                 AppLog.info("display", "Edge found — moving onto it")
                 self.placeWindow()
                 self.model.refreshTouchDisplay()
@@ -371,7 +379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.orderOut(nil)
         } else {
             badge?.hide()
-            win.orderFrontRegardless()
+            // Mid sharp-text transition: placeWindow() shows it once settled.
+            if !model.sharpScreen.isSettling { win.orderFrontRegardless() }
         }
     }
 
