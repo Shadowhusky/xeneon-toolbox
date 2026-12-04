@@ -31,29 +31,71 @@ final class SharpScreen {
     private(set) var isSettling = false
     var onSettlingChanged: () -> Void = {}
     private var settleTimeout: DispatchWorkItem?
+    private var settlePoll: Timer?
+    /// The virtual screen being left, while the panel comes back to its own picture.
+    private var leavingID: CGDirectDisplayID?
+    private static let settleDeadline: TimeInterval = 4
 
+    /// Start a transition (entering or leaving) with its own deadline. The end
+    /// is found by polling `transitionDone()`: display notifications can come
+    /// before CoreGraphics and AppKit agree, or not at all.
     private func beginSettling() {
-        guard !isSettling else { return }   // one deadline per transition
+        settleTimeout?.cancel()
         let timeout = DispatchWorkItem { [weak self] in self?.settleTimedOut() }
         settleTimeout = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDeadline, execute: timeout)
+        guard !isSettling else { return }
         isSettling = true
+        let poll = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkSettled() }
+        }
+        RunLoop.main.add(poll, forMode: .common)
+        settlePoll = poll
         onSettlingChanged()
     }
 
     private func endSettling() {
         settleTimeout?.cancel(); settleTimeout = nil
+        settlePoll?.invalidate(); settlePoll = nil
+        leavingID = nil
         guard isSettling else { return }
         isSettling = false
         onSettlingChanged()
     }
 
-    /// Never stay hidden. A mirror that still isn't in place by now has failed.
+    private func checkSettled() {
+        if isSettling, transitionDone() { endSettling() }
+    }
+
+    /// Entering: the panel mirrors our screen, that screen is 2560×720 points at
+    /// 2× and AppKit has an NSScreen for it. Leaving: the panel no longer mirrors
+    /// the old screen and AppKit has a screen to put the kiosk on.
+    private func transitionDone() -> Bool {
+        guard let panel = EdgeDisplayLocator.onlinePanel() else { return true }   // unplugged: nothing to wait for
+        if let screen {
+            guard CGDisplayMirrorsDisplay(panel) == screen.displayID,
+                  let mode = CGDisplayCopyDisplayMode(screen.displayID),
+                  mode.width == EdgeModeChooser.nativeWidth, mode.height == EdgeModeChooser.nativeHeight,
+                  mode.pixelWidth == EdgeModeChooser.nativeWidth * 2 else { return false }
+            return Self.hasNSScreen(screen.displayID)
+        }
+        if let leavingID, CGDisplayMirrorsDisplay(panel) == leavingID { return false }
+        return EdgeScreen.nsScreen() != nil
+    }
+
+    private static func hasNSScreen(_ id: CGDirectDisplayID) -> Bool {
+        NSScreen.screens.contains {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id
+        }
+    }
+
+    /// Never stay hidden. Entering that isn't done by now has failed: drop the
+    /// virtual screen, which starts the leaving transition with a fresh deadline.
+    /// Leaving that isn't done by now shows the kiosk wherever macOS has the panel.
     private func settleTimedOut() {
         settleTimeout = nil
-        if let screen, let panel = EdgeDisplayLocator.onlinePanel(), CGDisplayMirrorsDisplay(panel) != screen.displayID {
-            fail("the mirror didn't come up")
-        }
+        if transitionDone() { endSettling(); return }
+        if screen != nil { fail("the HiDPI screen wasn't ready in time"); return }
         endSettling()
     }
 
@@ -78,9 +120,8 @@ final class SharpScreen {
         if panel == nil { gaveUp = false }   // a replug is a fresh try
 
         guard enabled, !gaveUp, let panel else {
-            if screen != nil { tearDown(); return }   // the screen change it causes comes back here
-            // Leaving the mirror is done once the panel shows its own picture again.
-            if panel.map({ CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }) ?? true { endSettling() }
+            if screen != nil { tearDown(); return }
+            checkSettled()
             return
         }
 
@@ -92,7 +133,7 @@ final class SharpScreen {
                 warnedForeignMirror = true
             }
             tearDown()
-            endSettling()
+            checkSettled()
             return
         }
         warnedForeignMirror = false
@@ -107,7 +148,7 @@ final class SharpScreen {
                 productID: EdgeDisplayLocator.virtualModelNumber) else {
                 AppLog.error("display", "sharp text: could not create the virtual screen")
                 gaveUp = true
-                endSettling()
+                checkSettled()
                 return
             }
             self.screen = created
@@ -118,15 +159,7 @@ final class SharpScreen {
         }
 
         if mirrored == screen.displayID {
-            // Done once the mirror source is really 2× and AppKit can place the kiosk on it.
-            if let mode = CGDisplayCopyDisplayMode(screen.displayID), mode.pixelWidth <= mode.width {
-                fail("the virtual screen didn't get its HiDPI mode")
-                return   // stay hidden until the panel leaves the mirror (next pass)
-            } else if EdgeScreen.nsScreen() == nil {
-                scheduleRetry()   // AppKit hasn't caught up yet
-                return
-            }
-            endSettling()
+            checkSettled()   // done once the source is really 2× and AppKit sees it (polled until then)
             return
         }
         guard onlineDisplays().contains(screen.displayID) else { scheduleRetry(); return }
@@ -151,7 +184,7 @@ final class SharpScreen {
             return
         }
         AppLog.info("display", "sharp text: the Edge now mirrors virtual screen \(screen.displayID)")
-        // The screen-parameters change confirms it; the settle timeout catches a mirror that never shows up.
+        // The poll ends the transition once it's really usable; the deadline catches one that never is.
     }
 
     private func scheduleRetry() {
@@ -165,7 +198,12 @@ final class SharpScreen {
         pendingRetry?.cancel(); pendingRetry = nil
         guard let screen else { return }
         AppLog.info("display", "sharp text: removing virtual screen \(screen.displayID)")
-        if let panel = EdgeDisplayLocator.onlinePanel(), CGDisplayMirrorsDisplay(panel) == screen.displayID { beginSettling() }
+        let mirrored = EdgeDisplayLocator.onlinePanel().map { CGDisplayMirrorsDisplay($0) == screen.displayID } ?? false
         self.screen = nil
+        // Leaving gets its own deadline, even when it interrupts an entry.
+        if mirrored || isSettling {
+            leavingID = screen.displayID
+            beginSettling()
+        }
     }
 }
