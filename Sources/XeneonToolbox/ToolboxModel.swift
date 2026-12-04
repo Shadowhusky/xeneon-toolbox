@@ -152,6 +152,13 @@ final class ToolboxModel: ObservableObject {
     /// native, so the user can still back out.
     func refreshDisplayIssue() {
         DisplayModeAdvisor.healMirroredTiming()
+        // A mirrored panel has no banner; drop a pending Undo too, so it can't
+        // put back a mode from before the mirror.
+        if EdgeScreen.current()?.isMirroring == true {
+            displayFixAppliedAt = nil
+            displayIssue = nil
+            return
+        }
         if let fresh = DisplayModeAdvisor.check() {
             if displayFixAppliedAt == nil { displayFixFailed = false }
             displayIssue = fresh

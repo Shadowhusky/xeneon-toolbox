@@ -46,23 +46,38 @@ enum DisplayModeAdvisor {
     /// re-created). Only the panel's timing changes; the mirror stays untouched.
     static func healMirroredTiming(force: Bool = false) {
         guard let edge = EdgeScreen.current(), edge.isMirroring, !edge.panelTimingNative,
-              let native = EdgeModeChooser.best(from: CGSDisplayModes.all(for: edge.panelID)) else { return }
+              let native = EdgeModeChooser.best(from: CGSDisplayModes.all(for: edge.panelID)) else {
+            failedHeals = 0   // healthy (or nothing to heal): a later drift gets a full set of attempts
+            return
+        }
+        if force { failedHeals = 0 }
         // Each switch fires a screen-parameters change that calls back here; if
         // macOS keeps undoing it, don't fight it in a tight loop — try again once
         // the cooldown is over (a quick replug must still end up healed).
         if !force, let last = lastHealAt, Date().timeIntervalSince(last) < healCooldown {
-            guard pendingHeal == nil else { return }
-            let work = DispatchWorkItem { pendingHeal = nil; healMirroredTiming() }
-            pendingHeal = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + healCooldown - Date().timeIntervalSince(last), execute: work)
+            scheduleHeal(in: healCooldown - Date().timeIntervalSince(last))
             return
         }
-        pendingHeal?.cancel(); pendingHeal = nil
+        // macOS keeps refusing or reverting: stop until a forced Fix or a healthy pass.
+        guard failedHeals < maxHealAttempts else { return }
+        failedHeals += 1
         lastHealAt = Date()
         AppLog.info("display", "Edge mirrors \(edge.modeLabel) HiDPI on a scaled timing — switching panel to mode \(native.number)")
         if !CGSDisplayModes.apply(native.number, to: edge.panelID, option: .forSession) {
             AppLog.error("display", "panel timing switch to \(native.number) failed")
         }
+        // A refused or reverted switch may send no notification: check it took.
+        scheduleHeal(in: healCooldown)
+    }
+
+    private static var failedHeals = 0
+    private static let maxHealAttempts = 3
+
+    private static func scheduleHeal(in delay: TimeInterval) {
+        guard pendingHeal == nil else { return }
+        let work = DispatchWorkItem { pendingHeal = nil; healMirroredTiming() }
+        pendingHeal = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, 0), execute: work)
     }
 
     static func apply(_ issue: DisplayIssue) -> Bool {

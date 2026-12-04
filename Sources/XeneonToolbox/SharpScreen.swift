@@ -33,11 +33,10 @@ final class SharpScreen {
     private var settleTimeout: DispatchWorkItem?
 
     private func beginSettling() {
-        settleTimeout?.cancel()
+        guard !isSettling else { return }   // one deadline per transition
         let timeout = DispatchWorkItem { [weak self] in self?.settleTimedOut() }
         settleTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: timeout)
-        guard !isSettling else { return }
         isSettling = true
         onSettlingChanged()
     }
@@ -118,7 +117,18 @@ final class SharpScreen {
             return
         }
 
-        guard mirrored != screen.displayID else { endSettling(); return }
+        if mirrored == screen.displayID {
+            // Done once the mirror source is really 2× and AppKit can place the kiosk on it.
+            if let mode = CGDisplayCopyDisplayMode(screen.displayID), mode.pixelWidth <= mode.width {
+                fail("the virtual screen didn't get its HiDPI mode")
+                return   // stay hidden until the panel leaves the mirror (next pass)
+            } else if EdgeScreen.nsScreen() == nil {
+                scheduleRetry()   // AppKit hasn't caught up yet
+                return
+            }
+            endSettling()
+            return
+        }
         guard onlineDisplays().contains(screen.displayID) else { scheduleRetry(); return }
         beginSettling()
         // Mirror the panel onto the virtual screen, placed where the panel was so

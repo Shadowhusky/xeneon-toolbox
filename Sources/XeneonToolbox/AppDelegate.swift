@@ -110,7 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.contentView = host
         self.window = win
 
-        model.sharpScreen.onSettlingChanged = { [weak self] in self?.placeWindow() }   // hide at the start, place at the end
+        model.sharpScreen.onSettlingChanged = { [weak self] in
+            self?.placeWindow()               // hide at the start, place at the end
+            self?.model.refreshTouchDisplay() // touches map onto the screen the kiosk ends up on
+        }
         model.reconcileSharpScreen()
         placeWindow()
         NSApp.activate(ignoringOtherApps: true)
